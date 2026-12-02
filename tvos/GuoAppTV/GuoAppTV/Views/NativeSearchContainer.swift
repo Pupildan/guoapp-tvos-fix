@@ -23,31 +23,25 @@ struct NativeSearchContainer<Results: View>: UIViewControllerRepresentable {
         let searchController = UISearchController(searchResultsController: resultsController)
         searchController.searchResultsUpdater = context.coordinator
         searchController.obscuresBackgroundDuringPresentation = false
-        // 搜索框配色与全 App 一致（暖白文字 / 暖近黑背景）：系统默认是浅底深字，
-        // 在深色页面上字和背景贴在一起看不清。先设 placeholder 文字，再按它生成配色，
-        // 否则 attributedPlaceholder 会被后写入的纯文本 placeholder 覆盖掉。
-        searchController.searchBar.placeholder = prompt
-        searchController.searchBar.keyboardAppearance = .dark
-        searchController.searchBar.tintColor = UIColor(TVTheme.textPrimary)
-        let barAppearance = UIBarAppearance()
-        barAppearance.configureWithOpaqueBackground()
-        barAppearance.backgroundColor = UIColor(TVTheme.background)
-        searchController.searchBar.standardAppearance = barAppearance
-        searchController.searchBar.scrollEdgeAppearance = barAppearance
-        let field = searchController.searchBar.searchTextField
-        field.defaultTextAttributes[.foregroundColor] = UIColor(TVTheme.textPrimary)
-        field.attributedPlaceholder = NSAttributedString(
-            string: prompt,
-            attributes: [.foregroundColor: UIColor(TVTheme.textTertiary)]
-        )
-        searchController.searchBar.autocorrectionType = .no
-        searchController.searchBar.spellCheckingType = .no
-        searchController.searchBar.autocapitalizationType = .none
+        // 搜索框配色与全 App 一致（暖白文字 / 暖近黑背景）：系统默认在深色页面上字和背景
+        // 贴在一起看不清。tvOS 的 UISearchBar 没有 iOS 那套 standardAppearance /
+        // searchTextField API，只能用 barStyle + 深色键盘 + 染色，再把搜索框里的
+        // UITextField（视图树里找）文字与占位符上色。
+        let searchBar = searchController.searchBar
+        searchBar.placeholder = prompt
+        searchBar.barStyle = .black            // 深色搜索框底，配深色页面
+        searchBar.keyboardAppearance = .dark
+        searchBar.tintColor = UIColor(TVTheme.textPrimary)   // 光标 / 选中色
+        searchBar.autocorrectionType = .no
+        searchBar.spellCheckingType = .no
+        searchBar.autocapitalizationType = .none
         context.coordinator.searchController = searchController
         context.coordinator.resultsController = resultsController
         let container = SearchContainerViewController(searchController: searchController)
         container.view.backgroundColor = UIColor(TVTheme.background)
         container.resultsHost = resultsController
+        // 搜索框这时还没进视图层级，拿不到内部的 UITextField；等一帧再上色。
+        container.styleSearchFieldIfNeeded()
         return container
     }
 
@@ -89,6 +83,32 @@ struct NativeSearchContainer<Results: View>: UIViewControllerRepresentable {
     }
 }
 
+extension SearchContainerViewController {
+    /// 把搜索框里的 UITextField 文字染成暖白、占位符染成弱化色。
+    /// tvOS 没有公开的 searchTextField，只能从搜索框视图树里递归找（找不到就静默跳过）。
+    func styleSearchFieldIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let field = self.findTextField(in: self.searchController.searchBar) else { return }
+            field.textColor = UIColor(TVTheme.textPrimary)
+            field.keyboardAppearance = .dark
+            if let placeholder = field.placeholder {
+                field.attributedPlaceholder = NSAttributedString(
+                    string: placeholder,
+                    attributes: [.foregroundColor: UIColor(TVTheme.textTertiary)]
+                )
+            }
+        }
+    }
+
+    private func findTextField(in view: UIView) -> UITextField? {
+        if let field = view as? UITextField { return field }
+        for subview in view.subviews {
+            if let field = findTextField(in: subview) { return field }
+        }
+        return nil
+    }
+}
+
 /// 搜索容器：搜索页的结果放在独立的 UIHostingController 里，tvOS 的焦点引擎默认把它当成
 /// 一块「不可进入」的区域——焦点停在搜索框 / 键盘上，按 ↓ 顶多在两者之间来回，下不到结果网格。
 /// 这里在搜索栏下方铺一条焦点引导（UIFocusGuide），把向下的焦点动作重定向到结果视图，
@@ -120,9 +140,9 @@ final class SearchContainerViewController: UISearchContainerViewController {
     }
 
     private func layoutFocusGuide() {
-        guard let searchController, let resultsView = resultsHost?.viewIfLoaded,
-              resultsView.window === view.window
-        else {
+        // 注意：UISearchContainerViewController.searchController 是非 Optional，不能 guard let 解包。
+        let resultsView = resultsHost?.viewIfLoaded
+        guard let resultsView, resultsView.window === view.window else {
             focusGuide.isEnabled = false
             return
         }
@@ -135,7 +155,8 @@ final class SearchContainerViewController: UISearchContainerViewController {
             width: resultsFrame.width,
             height: max(1, resultsFrame.minY - barFrame.maxY)
         )
-        focusGuide.destination = resultsView
+        // tvOS 的 UIFocusGuide 用 preferredFocusEnvironments 指定重定向目标（不是 iOS 的 destination）。
+        focusGuide.preferredFocusEnvironments = [resultsView]
         focusGuide.isEnabled = true
     }
 }
