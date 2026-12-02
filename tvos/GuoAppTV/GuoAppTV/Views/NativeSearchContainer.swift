@@ -108,73 +108,14 @@ extension SearchContainerViewController {
     }
 }
 
-/// 搜索容器：搜索页的结果放在独立的 UIHostingController 里，tvOS 的焦点引擎默认把它当成
-/// 一块「不可进入」的区域——焦点在键盘上按 ↓ 下不到结果网格。
-/// 这里在结果区正上方铺一条很窄的焦点引导（UIFocusGuide），把向下的焦点动作重定向到结果视图。
+/// 搜索容器：只负责持有结果视图，不对焦点做任何干预。
 ///
-/// 两条必须遵守的规则（上一版踩过）：
-/// 1. 不要重写 preferredFocusEnvironments 指向结果视图——那会在进页面时把焦点直接交给结果区，
-///    搜索框拿不到焦点、无法输入。
-/// 2. 引导条不要放在搜索栏正下方、也不要一进页面就启用——焦点从标签栏向下会先命中引导条，
-///    直接跳过搜索框和键盘。引导条只在焦点「不在结果区里」时启用，且贴在结果区顶部，
-///    这样搜索框 ↓ 先到键盘，键盘 ↓ 才被引导进结果；焦点进结果后引导条立刻停用，↑ 能回键盘。
+/// 历史教训（2.68 / 2.69 / 2.70 反复踩）：
+/// - 重写 preferredFocusEnvironments 指向结果视图 → 进页面焦点直接给结果区，搜索框拿不到焦点；
+/// - 在搜索栏下方或结果顶部铺 UIFocusGuide 并启用 → 焦点从标签栏向下时被引导条劫持，
+///   照样跳过搜索框与键盘。
+/// 结论：这个容器的焦点必须完全交给系统（UISearchContainerViewController 的标准行为），
+/// 结果区能否 ↓ 进入由 SwiftUI 侧的 `.focusSection()` 解决。
 final class SearchContainerViewController: UISearchContainerViewController {
-    var resultsHost: UIViewController? {
-        didSet { installFocusGuideIfNeeded() }
-    }
-
-    private let focusGuide = UIFocusGuide()
-    private var guideInstalled = false
-    /// 最近一次焦点所在的区域是否在结果视图里；只有不在时才允许引导向下。
-    private var focusOutsideResults = true
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.addLayoutGuide(focusGuide)
-        focusGuide.isEnabled = false
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        installFocusGuideIfNeeded()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        installFocusGuideIfNeeded()
-    }
-
-    /// 焦点变化时启停引导条：焦点在搜索框 / 键盘上时启用（↓ 能进结果），
-    /// 焦点已经在结果区里时停用（↑ 不会被引导条拉住、能回键盘）。
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        focusOutsideResults = !focusIsInResults(context.nextFocusedItem)
-        if guideInstalled {
-            focusGuide.isEnabled = focusOutsideResults
-        }
-    }
-
-    private func focusIsInResults(_ item: UIFocusItem?) -> Bool {
-        guard let view = item as? UIView, let resultsView = resultsHost?.viewIfLoaded else { return false }
-        return view.isDescendant(of: resultsView)
-    }
-
-    /// 用 Auto Layout 约束给引导条定位（UIFocusGuide 的 frame 是只读的，只能靠约束）。
-    /// 引导条贴在结果视图顶部上方，不进搜索栏与键盘之间的区域。
-    private func installFocusGuideIfNeeded() {
-        guard !guideInstalled,
-              let resultsView = resultsHost?.viewIfLoaded,
-              resultsView.window === view.window,
-              searchController.searchBar.window != nil
-        else { return }
-        NSLayoutConstraint.activate([
-            focusGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            focusGuide.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            focusGuide.bottomAnchor.constraint(equalTo: resultsView.topAnchor),
-            focusGuide.heightAnchor.constraint(equalToConstant: 8),
-        ])
-        focusGuide.preferredFocusEnvironments = [resultsView]
-        focusGuide.isEnabled = focusOutsideResults
-        guideInstalled = true
-    }
+    var resultsHost: UIViewController?
 }

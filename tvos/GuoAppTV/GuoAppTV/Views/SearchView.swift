@@ -58,6 +58,9 @@ private struct SearchResultsView: View {
             .padding(.top, 24)
             .padding(.bottom, 56)
         }
+        // 结果区是一个独立的焦点区：焦点从搜索框 / 键盘按 ↓ 才能进入海报网格。
+        // 不加这个标记时，tvOS 把这块 SwiftUI 内容当普通内容，遥控器下不去。
+        .focusSection()
     }
 
     @ViewBuilder
