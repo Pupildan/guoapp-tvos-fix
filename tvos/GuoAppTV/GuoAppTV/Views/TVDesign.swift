@@ -561,6 +561,7 @@ struct TVValueRow: View {
             HStack {
                 Text(title)
                     .font(.system(size: TVTheme.TextSize.body, weight: .medium))
+                    .foregroundColor(TVTheme.pureWhite)
                 Spacer()
                 Text(value)
                     .font(.system(size: TVTheme.TextSize.body))
