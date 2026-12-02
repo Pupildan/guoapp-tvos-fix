@@ -110,54 +110,17 @@ extension SearchContainerViewController {
 
 /// 搜索容器：搜索页的结果放在独立的 UIHostingController 里，tvOS 的焦点引擎默认把它当成
 /// 一块「不可进入」的区域——焦点停在搜索框 / 键盘上，按 ↓ 顶多在两者之间来回，下不到结果网格。
-/// 这里在搜索栏下方铺一条焦点引导（UIFocusGuide），把向下的焦点动作重定向到结果视图，
+/// 这里重写 preferredFocusEnvironments：没有明确焦点目标时把焦点引到结果视图，
 /// 于是遥控器 ↓ 就能落到第一张海报上；↑ 回到搜索框仍是系统自带的行为。
 final class SearchContainerViewController: UISearchContainerViewController {
-    var resultsHost: UIViewController? {
-        didSet { scheduleFocusGuideLayout() }
-    }
+    var resultsHost: UIViewController?
 
-    private let focusGuide = UIFocusGuide()
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.addLayoutGuide(focusGuide)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        layoutFocusGuide()
-    }
-
-    /// 键盘出现 / 消失、结果区高度变化都会触发一次容器布局，这里跟着重算引导的位置。
-    func scheduleFocusGuideLayout() {
-        guard isViewLoaded else { return }
-        view.setNeedsLayout()
-        DispatchQueue.main.async { [weak self] in
-            self?.layoutFocusGuide()
+    /// 焦点系统找不到下一个目标时问这里要：把焦点交给结果视图，遥控器 ↓ 才能进结果网格。
+    /// UISearchContainerViewController.searchController 是非 Optional，直接用。
+    override var preferredFocusEnvironments: [UIFocusEnvironment] {
+        if let resultsView = resultsHost?.viewIfLoaded, resultsView.window === view.window {
+            return [resultsView]
         }
-    }
-
-    private func layoutFocusGuide() {
-        // 注意：UISearchContainerViewController.searchController 是非 Optional，不能 guard let 解包。
-        let resultsView = resultsHost?.viewIfLoaded
-        guard let resultsView, resultsView.window === view.window else {
-            focusGuide.isEnabled = false
-            return
-        }
-        let barFrame = view.convert(searchController.searchBar.frame, from: searchController.searchBar.superview ?? view)
-        let resultsFrame = view.convert(resultsView.bounds, from: resultsView)
-        // 引导条铺在搜索栏和结果区之间：顶到搜索栏底部，盖住结果区顶部一小条。
-        // 用 self. 显式取属性：UILayoutGuide 有 frame 属性，但同作用域可能被 SwiftUI 式
-        // 的 .frame 修饰符方法干扰，不加 self. 会被推断成方法调用而报错。
-        self.focusGuide.frame = CGRect(
-            x: resultsFrame.minX,
-            y: barFrame.maxY,
-            width: resultsFrame.width,
-            height: max(1, resultsFrame.minY - barFrame.maxY)
-        )
-        // tvOS 的 UIFocusGuide 用 preferredFocusEnvironments 指定重定向目标（不是 iOS 的 destination）。
-        focusGuide.preferredFocusEnvironments = [resultsView]
-        focusGuide.isEnabled = true
+        return super.preferredFocusEnvironments
     }
 }
