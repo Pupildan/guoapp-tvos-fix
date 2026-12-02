@@ -29,7 +29,6 @@ struct NativeSearchContainer<Results: View>: UIViewControllerRepresentable {
         // UITextField（视图树里找）文字与占位符上色。
         let searchBar = searchController.searchBar
         searchBar.placeholder = prompt
-        searchBar.barStyle = .black            // 深色搜索框底，配深色页面
         searchBar.keyboardAppearance = .dark
         searchBar.tintColor = UIColor(TVTheme.textPrimary)   // 光标 / 选中色
         searchBar.autocorrectionType = .no
@@ -149,7 +148,9 @@ final class SearchContainerViewController: UISearchContainerViewController {
         let barFrame = view.convert(searchController.searchBar.frame, from: searchController.searchBar.superview ?? view)
         let resultsFrame = view.convert(resultsView.bounds, from: resultsView)
         // 引导条铺在搜索栏和结果区之间：顶到搜索栏底部，盖住结果区顶部一小条。
-        focusGuide.frame = CGRect(
+        // 用 self. 显式取属性：UILayoutGuide 有 frame 属性，但同作用域可能被 SwiftUI 式
+        // 的 .frame 修饰符方法干扰，不加 self. 会被推断成方法调用而报错。
+        self.focusGuide.frame = CGRect(
             x: resultsFrame.minX,
             y: barFrame.maxY,
             width: resultsFrame.width,
