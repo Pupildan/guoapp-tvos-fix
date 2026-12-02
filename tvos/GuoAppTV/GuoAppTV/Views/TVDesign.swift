@@ -585,6 +585,7 @@ struct TVToggleRow: View {
             HStack {
                 Text(title)
                     .font(.system(size: TVTheme.TextSize.body, weight: .medium))
+                    .foregroundColor(TVTheme.pureWhite)
                 Spacer()
                 TVSwitchMini(isOn: isOn)
             }
@@ -615,6 +616,7 @@ struct TVOptionSheet<Value: Hashable>: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.system(size: TVTheme.TextSize.headline, weight: .semibold))
+                .foregroundColor(TVTheme.pureWhite)
                 .padding(.bottom, 16)
             ForEach(options) { option in
                 Button {
@@ -624,6 +626,7 @@ struct TVOptionSheet<Value: Hashable>: View {
                     HStack {
                         Text(option.label)
                             .font(.system(size: TVTheme.TextSize.body, weight: option.value == selection ? .semibold : .regular))
+                            .foregroundColor(TVTheme.pureWhite)
                         Spacer()
                         if option.value == selection {
                             Image(systemName: "checkmark")
