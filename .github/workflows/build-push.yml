@@ -1,0 +1,68 @@
+name: Build tvOS unsigned ipa
+
+# push 到 main 即自动构建，产出未签名 IPA 作为 Artifact（参考 swiftfin-fnos 流水线）。
+# 只构建真果鉴（全部站源，--all-sources）；不发布 Release、不要求 bump 版本号。
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  # 允许手动/API 触发：排队卡死时可以不靠 push 重新出包。
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tvos-push-${{ github.sha }}
+  # 不开 cancel-in-progress：同分支连续 push 会把还在排队的 run 取消掉，导致永远出不了包。
+
+env:
+  GOPROXY: https://proxy.golang.org,direct
+  GOSUMDB: sum.golang.org
+
+jobs:
+  tvos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Go 核心在上游 submodule（upstream/native），需拉取子模块才能构建。
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: upstream/native/go.mod
+          cache-dependency-path: upstream/native/go.sum
+      - name: Check Xcode and Go
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk appletvos --show-sdk-path
+          xcrun --sdk appletvos --find clang
+          go version
+      - name: Build unsigned tvOS package
+        run: python scripts/build_tvos.py --all-sources
+      - name: Rename artifact with version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          mkdir -p upload
+          for f in dist/tvos/*-tvos-unsigned.ipa; do
+            cp "$f" "upload/$(basename "$f" | sed "s/-tvos-unsigned/-${version}-tvos-unsigned/")"
+          done
+          ls -l upload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zhenguojian-tvos-unsigned
+          path: upload/*
+          if-no-files-found: error
+          retention-days: 14

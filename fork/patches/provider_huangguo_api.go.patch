@@ -1,0 +1,74 @@
+diff --git a/native/core/provider_huangguo_api.go b/native/core/provider_huangguo_api.go
+index 88e5b68..4748d8f 100644
+--- a/native/core/provider_huangguo_api.go
++++ b/native/core/provider_huangguo_api.go
+@@ -14,12 +14,22 @@ import (
+ const huangguoAISearchPageSize = 20
+ 
+ func (d *Downloader) huangguoAIAPI(ctx context.Context, path string, out any) error {
+-	envelope, err := json.Marshal(map[string]string{"method": http.MethodGet, "path": path, "body": "", "content_type": ""})
+-	if err != nil {
+-		return err
++	return d.huangguoAIEdge(ctx, http.MethodGet, path, nil, out)
++}
++
++func (d *Downloader) huangguoAIEdge(ctx context.Context, method, path string, payload any, out any) error {
++	// 站方已停用 /api/edge/request 信封接口（503「接口已停用」），改为直连 API 路径；
++	// 响应包装 {status, msg, data} 不变，镜像故障转移仍由 fetchProviderRequest 负责。
++	var requestBody []byte
++	if payload != nil {
++		raw, err := json.Marshal(payload)
++		if err != nil {
++			return err
++		}
++		requestBody = raw
+ 	}
+ 	base := d.providerBaseURL(sourceHuangguoAI)
+-	body, err := d.fetchProviderRequest(ctx, base+"/api/edge/request", base+"/", envelope)
++	body, err := d.fetchProviderRequest(ctx, base+path, base+"/", requestBody)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -81,18 +91,37 @@ func huangguoAIChapter(base, sourceID string, episode int, title string) Chapter
+ 		Title: firstNonEmpty(title, fmt.Sprintf("第%d集", episode)), PageURL: pageURL, CurrentEpisode: rawEpisode(episode)}
+ }
+ 
++type huangguoAIPlayReply struct {
++	VideoURL string `json:"video_url"`
++	Streams  struct {
++		Main string `json:"main"`
++		HEVC string `json:"hevc"`
++	} `json:"streams"`
++}
++
++func (reply huangguoAIPlayReply) mediaURL() string {
++	return firstNonEmpty(reply.VideoURL, reply.Streams.Main, reply.Streams.HEVC)
++}
++
+ func (d *Downloader) fetchHuangguoAIPlayURL(ctx context.Context, sourceID string, episode int) (string, error) {
+ 	if !rankingSourceID.MatchString(sourceID) || episode < 1 {
+ 		return "", errors.New("黄果集数无效")
+ 	}
+-	var play struct {
+-		VideoURL string `json:"video_url"`
++	// 新播放接口：POST /api/videos/{id}/episodes/{ep}/playback，地址在 streams 里。
++	// 旧 /play 接口已不再返回地址（status 1 但 video_url 为空），仅作兜底。
++	var playback huangguoAIPlayReply
++	path := fmt.Sprintf("/api/videos/%s/episodes/%d/playback", url.PathEscape(sourceID), episode)
++	if err := d.huangguoAIEdge(ctx, http.MethodPost, path, map[string]any{}, &playback); err == nil {
++		if media := playback.mediaURL(); media != "" {
++			return normalizeProviderMediaURL(d.providerBaseURL(sourceHuangguoAI)+"/", media), nil
++		}
+ 	}
+-	path := fmt.Sprintf("/api/videos/%s/play?ep=%d&page_texts=0", url.PathEscape(sourceID), episode)
+-	if err := d.huangguoAIAPI(ctx, path, &play); err != nil {
++	var legacy huangguoAIPlayReply
++	legacyPath := fmt.Sprintf("/api/videos/%s/play?ep=%d&page_texts=0", url.PathEscape(sourceID), episode)
++	if err := d.huangguoAIAPI(ctx, legacyPath, &legacy); err != nil {
+ 		return "", err
+ 	}
+-	return normalizeProviderMediaURL(d.providerBaseURL(sourceHuangguoAI)+"/", play.VideoURL), nil
++	return normalizeProviderMediaURL(d.providerBaseURL(sourceHuangguoAI)+"/", legacy.mediaURL()), nil
+ }
+ 
+ func (d *Downloader) searchHuangguoAI(ctx context.Context, page int, query string) ([]Drama, bool, error) {
