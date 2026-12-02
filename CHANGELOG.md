@@ -34,6 +34,13 @@
   结果区改为在 SwiftUI 侧用 `.focusSection()` 标记为独立焦点区，遥控器 ↓ 才进入海报网格。
 - 「我的」页文字复查：分组标题、值行、开关行标题、信息行、说明、统计卡片、选项弹窗均为纯白。
 
+## 2.72
+
+- 搜索页换用 SwiftUI 的 `.searchable` 提供搜索框与键盘：Apple 已确认（FB8974300）把
+  UISearchController 包进 UIViewControllerRepresentable 时焦点引擎会拒绝聚焦搜索栏，
+  表现为「焦点移不动 / 进不了搜索框」，官方解法就是改用 `.searchable`。
+  UIKit 包装（NativeSearchContainer）不再使用；结果区去掉会困住焦点的 `.focusSection()`。
+
 ## 未发布
 
 - Go 核心改走 git submodule：删 vendored 快照 `native/`，上游仓库以 submodule

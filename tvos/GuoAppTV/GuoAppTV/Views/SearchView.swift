@@ -1,27 +1,35 @@
 import SwiftUI
 
-/// 搜索页：tvOS 原生搜索界面（键盘在上、结果在下，与 Apple TV App 的搜索一致），边输入边出结果。
-/// 搜索框由 NativeSearchContainer（UIKit）提供，避免 SwiftUI 回写文字打断 iPhone 的中文输入；
-/// 搜索逻辑在 SearchModel（核心 catalog 的关键词搜索 + 系列归组，与原版一致）。
-/// 切到本页时焦点留在标签栏，向下才进入键盘。
+/// 搜索页：用 SwiftUI 的 `.searchable` 提供搜索框与键盘，结果在下方，边输入边出结果。
+///
+/// 为什么不再用 UIKit 的 UISearchContainerViewController 包装：Apple 已确认（FB8974300）
+/// 把 UISearchController 包进 UIViewControllerRepresentable 时焦点引擎会拒绝聚焦搜索栏，
+/// 表现为「焦点死活进不了搜索框 / 移不动」，`preferredFocusEnvironments` 与 `didUpdateFocus`
+/// 也不会被调用。官方给的解法就是改用 `.searchable`，焦点完全由 SwiftUI 管理。
+/// 搜索逻辑仍在 SearchModel（核心 catalog 的关键词搜索 + 系列归组）。
 struct SearchView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var store: Store
     @StateObject private var model = SearchModel()
     @StateObject private var launcher = PlaybackLauncher()
     @State private var path: [Drama] = []
+    /// `.searchable` 的绑定文字；变化时交给 SearchModel 边输入边搜。
+    @State private var query = ""
 
     var body: some View {
         NavigationStack(path: $path) {
-            NativeSearchContainer(model: model, suggestions: model.suggestions, prompt: "输入剧名、演员或关键词") {
-                // 结果放在搜索控制器自己的 UIHostingController 里：环境要显式传，导航用回调推到外层的 NavigationStack。
+            ZStack {
+                TVTheme.background.ignoresSafeArea()
                 SearchResultsView(model: model, launcher: launcher) { drama in
                     path.append(drama)
                 }
                 .environmentObject(appState)
                 .environmentObject(store)
             }
-            .ignoresSafeArea()
+            .searchable(text: $query, prompt: "输入剧名、演员或关键词")
+            .onChange(of: query) { text in
+                model.update(text: text)
+            }
             .navigationDestination(for: Drama.self) { drama in
                 DetailView(drama: drama)
             }
@@ -58,9 +66,6 @@ private struct SearchResultsView: View {
             .padding(.top, 24)
             .padding(.bottom, 56)
         }
-        // 结果区是一个独立的焦点区：焦点从搜索框 / 键盘按 ↓ 才能进入海报网格。
-        // 不加这个标记时，tvOS 把这块 SwiftUI 内容当普通内容，遥控器下不去。
-        .focusSection()
     }
 
     @ViewBuilder
