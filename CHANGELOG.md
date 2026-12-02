@@ -41,6 +41,12 @@
   表现为「焦点移不动 / 进不了搜索框」，官方解法就是改用 `.searchable`。
   UIKit 包装（NativeSearchContainer）不再使用；结果区去掉会困住焦点的 `.focusSection()`。
 
+## 2.73
+
+- 整个 App 固定深色主题（Info.plist UIUserInterfaceStyle=Dark + 根视图 preferredColorScheme(.dark)）：
+  搜索页改用 `.searchable` 后，搜索框、虚拟键盘、候选词是系统 UI，跟随电视外观；电视设为浅色时
+  它们是深色文字，叠在暖近黑的页面底色上字和背景融为一体看不清。固定深色后变成深底白字。
+
 ## 未发布
 
 - Go 核心改走 git submodule：删 vendored 快照 `native/`，上游仓库以 submodule

@@ -21,6 +21,10 @@ struct ContentView: View {
             DiagnosticLog.record("launch")
             await appState.bootstrap()
         }
+        // 整个 App 固定深色主题：页面底色本来就是暖近黑，系统 UI（搜索框、虚拟键盘、
+        // 候选词）必须跟着深色走才是「深底白字」；否则跟随电视的浅色外观时，
+        // 搜索框与键盘是深色文字叠在深色页面上，字和背景融为一体看不清。
+        .preferredColorScheme(.dark)
         // 「App 挂起后任何一集都播不了」：回到前台时恢复核心的本机播放服务，并记进诊断日志。
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             recordGateway("willResignActive")

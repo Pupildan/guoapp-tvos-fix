@@ -34,5 +34,7 @@
 		<key>TVTopShelfPrimaryImageWide</key>
 		<string>Top Shelf Image Wide</string>
 	</dict>
+	<key>UIUserInterfaceStyle</key>
+	<string>Dark</string>
 </dict>
 </plist>
