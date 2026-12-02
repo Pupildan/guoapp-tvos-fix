@@ -110,17 +110,53 @@ extension SearchContainerViewController {
 
 /// 搜索容器：搜索页的结果放在独立的 UIHostingController 里，tvOS 的焦点引擎默认把它当成
 /// 一块「不可进入」的区域——焦点停在搜索框 / 键盘上，按 ↓ 顶多在两者之间来回，下不到结果网格。
-/// 这里重写 preferredFocusEnvironments：没有明确焦点目标时把焦点引到结果视图，
+/// 这里在搜索栏正下方铺一条很窄的焦点引导（UIFocusGuide），把向下的焦点动作重定向到结果视图，
 /// 于是遥控器 ↓ 就能落到第一张海报上；↑ 回到搜索框仍是系统自带的行为。
+///
+/// 关键：不要重写 preferredFocusEnvironments 指向结果视图——那会在进页面时把焦点直接
+/// 交给结果区，搜索框拿不到焦点、无法输入。初始焦点必须留在搜索框。
 final class SearchContainerViewController: UISearchContainerViewController {
-    var resultsHost: UIViewController?
+    var resultsHost: UIViewController? {
+        didSet { installFocusGuideIfNeeded() }
+    }
 
-    /// 焦点系统找不到下一个目标时问这里要：把焦点交给结果视图，遥控器 ↓ 才能进结果网格。
-    /// UISearchContainerViewController.searchController 是非 Optional，直接用。
-    override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        if let resultsView = resultsHost?.viewIfLoaded, resultsView.window === view.window {
-            return [resultsView]
-        }
-        return super.preferredFocusEnvironments
+    private let focusGuide = UIFocusGuide()
+    private var guideInstalled = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.addLayoutGuide(focusGuide)
+        focusGuide.isEnabled = false
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        installFocusGuideIfNeeded()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        installFocusGuideIfNeeded()
+    }
+
+    /// 用 Auto Layout 约束给引导条定位（UIFocusGuide 的 frame 是只读的，不能直接赋值，
+    /// 只能靠约束）。跨 searchBar 与容器视图的约束要求两者已在同一视图树里，所以放在
+    /// 视图出现之后安装，且只装一次。
+    private func installFocusGuideIfNeeded() {
+        guard !guideInstalled,
+              let resultsView = resultsHost?.viewIfLoaded,
+              resultsView.window === view.window,
+              searchController.searchBar.window != nil
+        else { return }
+        let bar = searchController.searchBar
+        NSLayoutConstraint.activate([
+            focusGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            focusGuide.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            focusGuide.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            focusGuide.heightAnchor.constraint(equalToConstant: 10),
+        ])
+        focusGuide.preferredFocusEnvironments = [resultsView]
+        focusGuide.isEnabled = true
+        guideInstalled = true
     }
 }

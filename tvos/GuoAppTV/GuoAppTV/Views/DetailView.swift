@@ -95,6 +95,7 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text(displayDrama.title)
                 .font(.system(size: TVTheme.TextSize.title2, weight: .heavy))
+                .foregroundColor(TVTheme.pureWhite)
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
             metaPills

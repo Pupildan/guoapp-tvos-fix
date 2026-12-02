@@ -29,6 +29,8 @@ enum TVTheme {
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
     static let textPrimary = Color(red: 245 / 255, green: 241 / 255, blue: 238 / 255)
+    /// 纯白 #FFFFFF：个别页面（「我的」、详情页剧名）要求字面纯白，与暖白 textPrimary 区分。
+    static let pureWhite = Color.white
     static let ink = Color(red: 18 / 255, green: 10 / 255, blue: 12 / 255)
     static let textSecondary = textPrimary.opacity(0.72)
     static let textTertiary = textPrimary.opacity(0.55)
@@ -468,7 +470,7 @@ struct TVSettingGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title)
                 .font(.system(size: TVTheme.TextSize.callout, weight: .semibold))
-                .foregroundColor(TVTheme.textSecondary)
+                .foregroundColor(TVTheme.pureWhite)
                 .padding(.leading, 6)
             VStack(spacing: 0) {
                 content()
@@ -562,10 +564,10 @@ struct TVValueRow: View {
                 Spacer()
                 Text(value)
                     .font(.system(size: TVTheme.TextSize.body))
-                    .foregroundColor(TVTheme.textSecondary)
+                    .foregroundColor(TVTheme.pureWhite)
                 Image(systemName: "chevron.right")
                     .font(.system(size: TVTheme.TextSize.caption2, weight: .semibold))
-                    .foregroundColor(TVTheme.textTertiary)
+                    .foregroundColor(TVTheme.pureWhite)
             }
         }
     }

@@ -95,16 +95,16 @@ struct SettingsView: View {
                 .overlay {
                     Image(systemName: "play.fill")
                         .font(.system(size: 56, weight: .bold))
-                        .foregroundColor(TVTheme.textPrimary)
+                        .foregroundColor(TVTheme.pureWhite)
                 }
                 .shadow(color: TVTheme.accent.opacity(0.35), radius: 30, y: 12)
             VStack(alignment: .leading, spacing: 10) {
                 Text(tvAppDisplayName)
                     .font(.system(size: TVTheme.TextSize.title2, weight: .heavy))
-                    .foregroundColor(TVTheme.textPrimary)
+                    .foregroundColor(TVTheme.pureWhite)
                 Text("在电视上追短剧 · 版本 \(appVersion) · 核心 \(coreRevision)")
                     .font(.system(size: TVTheme.TextSize.caption))
-                    .foregroundColor(TVTheme.textSecondary)
+                    .foregroundColor(TVTheme.pureWhite)
             }
         }
     }
@@ -149,16 +149,16 @@ struct SettingsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(value)
                     .font(.system(size: TVTheme.TextSize.title2, weight: .heavy).monospacedDigit())
-                    .foregroundColor(TVTheme.textPrimary)
+                    .foregroundColor(TVTheme.pureWhite)
                 if let unit {
                     Text(unit)
                         .font(.system(size: TVTheme.TextSize.callout, weight: .semibold))
-                        .foregroundColor(TVTheme.textPrimary)
+                        .foregroundColor(TVTheme.pureWhite)
                 }
             }
             Text(opens ? "\(label) ›" : label)
                 .font(.system(size: TVTheme.TextSize.caption))
-                .foregroundColor(TVTheme.textSecondary)
+                .foregroundColor(TVTheme.pureWhite)
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 22)
@@ -240,16 +240,16 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(site.name)
                                 .font(.system(size: TVTheme.TextSize.body, weight: isSelected ? .bold : .medium))
-                                .foregroundColor(TVTheme.textPrimary)
+                                .foregroundColor(TVTheme.pureWhite)
                             Text(site.description)
                                 .font(.system(size: TVTheme.TextSize.caption))
-                                .foregroundColor(TVTheme.textSecondary)
+                                .foregroundColor(TVTheme.pureWhite)
                         }
                         Spacer()
                         if isSelected {
                             Text("当前")
                                 .font(.system(size: TVTheme.TextSize.caption2, weight: .semibold))
-                                .foregroundColor(TVTheme.textPrimary)
+                                .foregroundColor(TVTheme.pureWhite)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 5)
                                 .background(Capsule().fill(TVTheme.accent))
@@ -291,7 +291,7 @@ struct SettingsView: View {
             Spacer()
             Text(value)
                 .font(.system(size: TVTheme.TextSize.caption))
-                .foregroundColor(TVTheme.textSecondary)
+                .foregroundColor(TVTheme.pureWhite)
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 22)
@@ -300,7 +300,7 @@ struct SettingsView: View {
     private func note(_ text: String) -> some View {
         Text(text)
             .font(.system(size: TVTheme.TextSize.caption2))
-            .foregroundColor(TVTheme.textTertiary)
+            .foregroundColor(TVTheme.pureWhite)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 28)
             .padding(.vertical, 14)
