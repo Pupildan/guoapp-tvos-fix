@@ -316,6 +316,10 @@ extension Notification.Name {
     static let tabSelectionChanged = Notification.Name("guoapp.tabSelectionChanged")
     /// 要求切到某个标签（object 为下标，由 KeepAliveTabBarController 执行）。
     static let selectTab = Notification.Name("guoapp.selectTab")
+    /// 推荐流播放中隐藏 / 恢复顶部标签栏（object 为 Bool，true = 隐藏）。
+    static let feedTabBarVisibility = Notification.Name("guoapp.feedTabBarVisibility")
+    /// 推荐流里有按键活动（object 为 Bool，true = 有按键），用于唤出标签栏。
+    static let feedKeyActivity = Notification.Name("guoapp.feedKeyActivity")
 }
 
 /// 推荐页骨架：左侧信息栏各行 + 右侧竖屏面板，整体扫光（见 Skeleton.swift）。

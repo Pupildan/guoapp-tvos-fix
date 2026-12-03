@@ -447,6 +447,14 @@ struct VerticalFeedView: View {
     @State private var infoVisible = true
     /// 上一次切换的方向（翻页转场动画用）。
     @State private var lastDirectionDown = true
+    /// 同一部剧连着播完的「最后一集」次数：达到 2 触发自动追剧。
+    @State private var consecutiveEpisodesEnded = 0
+    /// 连看自动追剧针对的剧（换剧清零计数）。
+    @State private var followTrackingDramaID: String?
+    /// 上一次计数的集号：同剧只在集号前进时计数（避免 nil→1 起播被算作看完一集）。
+    @State private var lastCountedEpisode = 0
+    /// 顶部标签栏当前是否隐藏（避免重复发通知）。
+    @State private var tabBarHidden = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -465,11 +473,13 @@ struct VerticalFeedView: View {
                 model.move(1)
             }
             playCurrentIfNeeded()
+            syncFeedTabBar()
         }
         .onDisappear {
             isVisible = false
             userStarted = false
             stopPlayback()
+            setFeedTabBar(hidden: false)
         }
         .task(id: appState.selectedSource) {
             await loadFeed(force: false)
@@ -485,7 +495,11 @@ struct VerticalFeedView: View {
         // 避免与当前剧的取流抢带宽；关掉自动连播时不预热（不会自动切剧）。
         .onChange(of: slot.status.showsVideo) { showsVideo in
             if showsVideo && autoAdvance { warmNextDrama() }
+            syncFeedTabBar()
         }
+        // 暂停 / 出错时唤出标签栏（出错页要能看到顶部导航）。
+        .onChange(of: slot.status.paused) { _ in syncFeedTabBar() }
+        .onChange(of: slot.status.error) { _ in syncFeedTabBar() }
         // 换剧 / 换集：信息条重现 5 秒 → 淡出（task(id:) 自动重置计时）。
         .task(id: feedItemID) {
             infoVisible = true
@@ -514,7 +528,15 @@ struct VerticalFeedView: View {
         .onReceive(NotificationCenter.default.publisher(for: .feedHeroTogglePlayback)) { _ in
             if isVisible { togglePlayback() }
         }
+        // 连看自动追剧：同一部剧每播完一集计数 +1（剧集内换集、整剧播完都算），
+        // 换剧清零，累计到 2 集自动加入追剧（只加入不取消）。换集 / 播完都会推进 episode。
+        .onChange(of: followEpisodeKey) { _ in
+            recordEpisodeEnded()
+        }
     }
+
+    /// 连看计数用的键：当前剧 ID + 当前集号。任一变化都代表「又看完了一集」。
+    private var followEpisodeKey: String { "\(model.current?.id ?? "")\0\(slot.status.episode ?? 0)" }
 
     /// 换剧 / 换集都要重置的key：信息条计时与转场。
     private var feedItemID: String { "\(model.index)\0\(slot.status.episode ?? 0)" }
@@ -628,9 +650,11 @@ struct VerticalFeedView: View {
         .buttonStyle(TVPressButtonStyle())
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onMoveCommand { direction in
+            noteKeyActivity()
             handleMove(direction)
         }
         .onPlayPauseCommand {
+            noteKeyActivity()
             togglePlayback()
         }
     }
@@ -813,6 +837,53 @@ struct VerticalFeedView: View {
             slot.resume()
         } else {
             slot.pause()
+        }
+    }
+
+    // MARK: - 顶部标签栏（播放时隐藏，有按键唤出）
+
+    /// 根据播放状态同步标签栏：正在出画面、没暂停、没出错才隐藏，其余一律唤出。
+    /// 只发通知，焦点交给系统（标签栏 frame 平移而非 isHidden，焦点项不消失）。
+    private func syncFeedTabBar() {
+        guard isVisible else {
+            setFeedTabBar(hidden: false)
+            return
+        }
+        let hide = slot.status.showsVideo && !slot.status.paused && slot.status.error == nil
+        setFeedTabBar(hidden: hide)
+    }
+
+    private func setFeedTabBar(hidden: Bool) {
+        guard hidden != tabBarHidden else { return }
+        tabBarHidden = hidden
+        NotificationCenter.default.post(name: .feedTabBarVisibility, object: hidden)
+    }
+
+    /// 任意按键：唤出标签栏（不打断播放）。方向键在 onMoveCommand、播放键在 onPlayPauseCommand 各自调用。
+    private func noteKeyActivity() {
+        if isVisible, tabBarHidden { setFeedTabBar(hidden: false) }
+    }
+
+    // MARK: - 连看两集自动追剧
+
+    /// 每播完一集（剧集内换集、整剧播完都算）调用：同一部剧连着看完 2 集就自动加入追剧。
+    /// 换剧清零；同剧只在集号前进时计数（nil→1 的起播不算一集）。
+    /// 已在追剧列表则什么都不做（followIfNeeded 只加入不取消）。
+    private func recordEpisodeEnded() {
+        guard let drama = model.current else { return }
+        let episode = slot.status.episode ?? 0
+        if followTrackingDramaID != drama.id {
+            followTrackingDramaID = drama.id
+            consecutiveEpisodesEnded = 0
+            lastCountedEpisode = episode
+            return
+        }
+        guard episode > 0, episode > lastCountedEpisode else { return }
+        lastCountedEpisode = episode
+        consecutiveEpisodesEnded += 1
+        if consecutiveEpisodesEnded >= 2 {
+            consecutiveEpisodesEnded = 0
+            store.followIfNeeded(drama)
         }
     }
 }

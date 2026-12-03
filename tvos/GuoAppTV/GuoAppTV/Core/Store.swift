@@ -138,6 +138,15 @@ final class Store: ObservableObject {
         persist()
     }
 
+    /// 只加入不取消（推荐流连看两集自动追剧用）：已在追剧列表就什么都不做，
+    /// 绝不会把用户手动取消的剧又加回来。
+    func followIfNeeded(_ drama: Drama, knownEpisodes: Int? = nil) {
+        guard !isFollowing(drama) else { return }
+        let known = knownEpisodes.flatMap { $0 > 0 ? $0 : nil }
+        follows.insert(FollowedDrama(drama: drama, followedAt: Date(), knownEpisodes: known), at: 0)
+        persist()
+    }
+
     /// 某部剧的最新观看进度（任意分集）。
     func latestProgress(for dramaId: String) -> WatchProgress? {
         progress.filter { $0.drama.id == dramaId }.max { $0.updatedAt < $1.updatedAt }

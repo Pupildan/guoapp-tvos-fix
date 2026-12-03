@@ -142,6 +142,15 @@ final class KeepAliveTabBarController: UITabBarController, UITabBarControllerDel
     override func viewDidLoad() {
         super.viewDidLoad()
         delegate = self
+        // 推荐页播放中隐藏 / 唤出顶部标签栏（object 为 Bool，true = 隐藏）。
+        NotificationCenter.default.addObserver(forName: .feedTabBarVisibility, object: nil, queue: .main) { [weak self] note in
+            guard let hide = note.object as? Bool else { return }
+            MainActor.assumeIsolated { self?.setFeedTabBarHidden(hide) }
+        }
+        // 推荐流里有按键：唤出标签栏（播放键若被页面处理会同时走 togglePlayback，二者不冲突）。
+        NotificationCenter.default.addObserver(forName: .feedKeyActivity, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setFeedTabBarHidden(false) }
+        }
         // 页面里要求切到某个标签（如「我的」→ 在追 → 追剧页）：代码切换不走 didSelect，这里照样发切换通知。
         NotificationCenter.default.addObserver(forName: .selectTab, object: nil, queue: .main) { [weak self] note in
             guard let index = note.object as? Int else { return }
@@ -155,7 +164,44 @@ final class KeepAliveTabBarController: UITabBarController, UITabBarControllerDel
 
     /// 标签一切换就通知（推荐页据此立刻停掉 hero，不等页面消失的回调）。
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        // 兜底：离开推荐页一律恢复标签栏。
+        setFeedTabBarHidden(false)
         NotificationCenter.default.post(name: .tabSelectionChanged, object: selectedIndex)
+    }
+
+    // MARK: - 播放中隐藏标签栏
+
+    /// 标签栏未隐藏时的静止 frame（隐藏 / 恢复动画的基准）。
+    private var tabBarBaseFrame: CGRect?
+    private var isFeedTabBarHidden = false
+
+    /// 上下平移标签栏（带过渡）。用 frame 平移而非 isHidden（保持布局稳定），
+    /// 但隐藏时把标签项 isEnabled 置否——不可用项不参与 tvOS 焦点，避免焦点落在
+    /// 已移出屏幕的隐形标签上（这是 2.75 被回退的焦点 bug），恢复时再启用。
+    func setFeedTabBarHidden(_ hidden: Bool) {
+        guard isViewLoaded, view.window != nil else {
+            isFeedTabBarHidden = hidden
+            applyFeedTabBarItemsEnabled(!hidden)
+            return
+        }
+        if hidden == isFeedTabBarHidden { return }
+        isFeedTabBarHidden = hidden
+        applyFeedTabBarItemsEnabled(!hidden)
+        if hidden, tabBarBaseFrame == nil { tabBarBaseFrame = tabBar.frame }
+        if !hidden, tabBarBaseFrame == nil { return }
+        let target = hidden
+            ? -(tabBarBaseFrame?.height ?? tabBar.frame.height) - view.safeAreaInsets.top - 4
+            : (tabBarBaseFrame?.minY ?? tabBar.frame.minY)
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.tabBar.frame.origin.y = target
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    /// 隐藏时禁用标签项（退出焦点引擎），恢复时启用。
+    private func applyFeedTabBarItemsEnabled(_ enabled: Bool) {
+        for item in tabBar.items ?? [] { item.isEnabled = enabled }
     }
 
     /// 已转发、不再交给系统的按键（began / ended 成对处理）。
