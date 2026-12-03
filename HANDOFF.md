@@ -89,6 +89,27 @@
   - 删除旧的 64pt 弹入(`slideOffset/sliding/coverSwapID/performSlide/coverTransition` 全删);
   - 自动连播(`onReachedEnd`)与错误页「切换下一部」都置 `lastDirectionDown = true`。
 
+### `0c6eacd`(v2.79):转场连贯化 + 标签栏自动隐藏 + 连看两集自动追剧
+
+> 状态:**已出包未实测**(用户 v2.78 也还没测)。Swift 改动,CI 编译通过,行为待真机验证。
+
+- **转场连贯化**:氛围底、封面兜底、剧名信息条都放进同一个内容层(`pageContent`,`.id(model.index)`),
+  随整页一起滑动——v2.78 里它们各自有独立淡入淡出,切换时显得突兀。视频层仍在转场外(身份稳定)。
+- **播放时隐藏顶部标签栏**(`KeepAliveTabBarController`):
+  - `VerticalFeedView.syncFeedTabBar()` 按状态发 `.feedTabBarVisibility` 通知
+    (hide 条件 = `showsVideo && !paused && error == nil && isVisible`),出画面隐藏、暂停/出错/离开恢复;
+  - `setFeedTabBarHidden` 用 frame 平移(0.3s curveEaseInOut)而非 `isHidden`,布局稳定;
+  - `noteKeyActivity()`(挂在 anchor 的 `onMoveCommand`/`onPlayPauseCommand`)按键即唤出
+    (发 `.feedKeyActivity` 通知);切标签 `didSelect` 兜底恢复。
+- **焦点安全(2.75 被回退的坑,这次重点规避)**:隐藏时把所有 `tabBar.items` 的 `isEnabled` 置否——
+  不可用项不参与 tvOS 焦点引擎,焦点不会落到已平移出屏幕的隐形标签上;恢复时再启用。
+  只动 frame 不置 `isHidden`,焦点项不凭空消失。
+- **连看两集自动追剧**:
+  - `Store.followIfNeeded(drama)`(新增,`Core/Store.swift`):只加入不取消,已在追剧列表则什么都不做;
+  - `VerticalFeedView` 用 `followEpisodeKey`(剧 id + 当前集号)的 `onChange` 计数,同剧每播完一集 +1,
+    换剧清零(`followTrackingDramaID`),同剧只在集号前进时计数(`lastCountedEpisode`,nil→1 起播不算),
+    累计 2 集自动加入。手动取消过的剧不会被自动加回(followIfNeeded 语义保证)。
+
 ---
 
 ## 三、踩过的坑与解法(复用时务必避开)
@@ -105,6 +126,8 @@
 | 8 | 后台监控脚本里 `cd /tmp` 之后才 `cat VERSION` | 文件名版本号变空,交付文件名错 | 脚本开头先把所有常量取好;交付前核对文件名 |
 | 9 | `git apply` 对 submodule 内相对路径敏感(`fork/patches/...` 找不到) | 误判补丁损坏 | 在 repo 根目录用 overlay 脚本跑,或给绝对路径 |
 | 10 | CI 监控按 `head_sha` 查询有时延迟注册 | 误以为推送没触发 | 改列最近 runs 按 sha 前 7 位对;queued→in_progress 有几分钟 runner 排队,不是卡死 |
+| 11 | 标签栏用 frame 平移隐藏,但标签项仍 `isEnabled` | 焦点会落到已移出屏幕的**隐形**标签上,按 ↑ 像卡死(2.75 因此被回退) | 隐藏时把 `tabBar.items` 的 `isEnabled` 置否(退出焦点引擎),恢复再启用;只动 frame 不置 `isHidden` |
+| 12 | 转场里氛围底/封面/信息条各自挂淡入淡出动画 | 切换时它们与页面滑动不同步,显得突兀 | 全部收进同一个 `.id()` 内容层,靠统一的 `pageSlideTransition` 滑动;视频层留在外面不参与 |
 
 Swift 侧转场实现的一个隐性坑:`.id()` 参与 transition 的内容层,与**稳定的视频层**必须分离——
 若把 `PlayerHostView` 也放进 id 变化的子树,metal 图层会被重建,mpv 句柄与图层解绑导致黑屏/重初始化。
@@ -166,13 +189,23 @@ curl -sL -H "Authorization: Bearer $TOKEN" -o /tmp/a.zip \
 
 ## 五、遗留事项 / 下一步
 
-1. **实机验证**(用户侧):冷启动首播速度(第二次冷启动起 GD 身份才生效);↓/↑ 翻页观感;
-   翻到底换批是否顺畅;landpage 线路真机连通性(目前只有 fixture 测试,没连过真服务器)。
+> **当前待办**:v2.78(起播提速 + 翻页转场)与 v2.79(转场连贯化 + 标签栏隐藏 + 自动追剧)均已出包,
+> **用户尚未实测**。真机验收点见下条。
+
+1. **实机验证**(用户侧):
+   - v2.78:冷启动首播速度(**第二次**冷启动起 GD 身份落盘才生效);↓/↑ 翻页观感;翻到底换批是否顺畅。
+   - v2.79:切剧时封面/标题是否随页面一起滑(不再突兀);播放后标签栏隐藏、按键唤出、过渡顺畅,
+     **且焦点不丢**(切剧→唤出标签栏→再切回,焦点都要落在预期位置,这是 2.75 翻车点);
+     同剧连看两集后「追剧」页自动出现该剧,手动取消后连看不会被自动加回。
+   - landpage 线路真机连通性(目前只有 fixture 测试,没连过真服务器)。
 2. **可选优化**:
    - 起播计时日志:在 `resolveHongguoPlaybackV5` 各车道出口记录耗时进诊断,抓真机数据定位残余慢点;
    - V5 车道记忆:上次成功的 (helper, platform) 优先试(GD/Pure 已有 failUntil/blockedUntil 门,V5 没有);
-   - Pure 身份若想落盘需连 `RegisteredAtMS` 一起存并在恢复时校验 7 分钟 TTL(目前认为不值)。
-3. **发布流程**:走 `build.yml`(手动触发)要求先升 `VERSION` 并写 CHANGELOG;2.77/2.78 只走了 push 构建。
+   - Pure 身份若想落盘需连 `RegisteredAtMS` 一起存并在恢复时校验 7 分钟 TTL(目前认为不值);
+   - 标签栏隐藏后若用户停在推荐页不按键,可考虑 N 秒无操作再自动隐藏(目前只在出画面时隐藏一次,
+     唤出后保持可见直到暂停/出错/离开——用户明确要「有按键才显示」,暂不自动重藏)。
+3. **发布流程**:走 `build.yml`(手动触发)要求先升 `VERSION` 并写 CHANGELOG;
+   2.77/2.78/2.79 都只走了 push 构建(`build-push.yml`),未发 Release。
 4. HGTV 文档(`video-switch-playback.md`)里的 AVPlayer 池(±2 窗口)、看门狗、首帧信号等机制,
    与本项目 mpv 单句柄实现是两套取舍;若后续要做「下一部预建播放器」(真·双解码器),先评估
    tvOS 上两个 videotoolbox 解码器的稳定性,坑表里「池窗口太小→黑屏」同样适用。
