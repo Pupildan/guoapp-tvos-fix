@@ -76,6 +76,17 @@
 - 新增 HGTV/HGYK 同款竖滑切换动画：↓ / ↑ 切换时整页 spring 弹性上滑/下滑与淡入，
   封面兜底按切换方向滑入；到底拉取下一批时不做动画不空切。
 
+## 2.77
+
+- 推荐流接入真正的红果 landpage 推荐线路（POST /reading/distribution/category/landpage/v/）：
+  home_feed 不再走 bookmall 书城接口，改拉与红果 App 同源的推荐池；body 整体 gzip + 签名绑定，
+  host 按序轮换，翻页游标 offset / session_id / has_more 与上层引擎语义一致。
+- 修复 landpage 数据解析不出剧：landpage 每行把剧集字段包在 video_detail 里，原先直接把整行交给
+  解析器导致 ID 为空、整页被丢弃；现在与 bookmall 一致先解包 video_detail 再解析。
+- 修复换一批时卡在原地：landpage 是扁平 offset 流，某一页可能整页都是已看过的剧，而引擎层把
+  「本页无新剧 + 还有更多」当异常拒绝推进；现在整页重复时自动推进 offset 再取一页（上限 3 页），
+  直到取到新剧或服务端说没有更多，行为与 bookmall「继续翻页找新内容」一致。
+
 ## 未发布
 
 - Go 核心改走 git submodule：删 vendored 快照 `native/`，上游仓库以 submodule

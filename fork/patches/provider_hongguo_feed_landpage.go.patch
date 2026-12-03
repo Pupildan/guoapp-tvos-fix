@@ -1,0 +1,16 @@
+diff --git a/native/core/provider_hongguo_recommendations.go b/native/core/provider_hongguo_recommendations.go
+--- a/native/core/provider_hongguo_recommendations.go
++++ b/native/core/provider_hongguo_recommendations.go
+@@ -71,6 +71,12 @@ func (downloader *Downloader) fetchHongguoRecommendations(ctx context.Context, q
+ 	}
+ 	for _, feed := range hongguoRecommendationFeeds {
+ 		if feed.key == query.Genre {
++			if feed.key == "home_feed" {
++				landpage, err := downloader.hongguoLandpageFeed(ctx, query.Offset, query.SessionID)
++				if err == nil {
++					return landpage, nil
++				}
++			}
+ 			return downloader.fetchHongguoFeedRecommendations(ctx, query, feed.tabType, feed.bottomTab)
+ 		}
+ 	}
