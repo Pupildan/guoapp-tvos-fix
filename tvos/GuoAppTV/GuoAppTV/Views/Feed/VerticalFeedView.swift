@@ -26,13 +26,16 @@ final class VerticalFeedModel: ObservableObject {
     private var emptyBatches = 0
     private var source = ""
     private var nextCatalogPage = 2
+    /// 缓存上屏后，后台取新推荐的任务（不阻塞首播）。
+    private var freshTask: Task<Void, Never>?
 
     /// 当前这部。
     var current: Drama? {
         dramas.indices.contains(index) ? dramas[index] : nil
     }
 
-    /// 首次加载：先显示核心存着的推荐（立刻有内容），再取一份新的接到后面。
+    /// 首次加载：核心存着的推荐立刻上屏开播（不等网络），新的一份后台取回接到尾部。
+    /// 首批目标降到 6：少串 1~3 次「more」请求，把起播前的网络等待压到一次请求。
     func load(source: String, force: Bool = false) async {
         if self.source != source {
             dramas = []
@@ -40,13 +43,24 @@ final class VerticalFeedModel: ObservableObject {
         }
         self.source = source
         state = dramas.isEmpty ? .loading : .loaded
-        do {
-            if dramas.isEmpty {
-                let cached = await FeedLoader.cached(source: source)
-                if !cached.isEmpty { apply(cached) }
-            }
-            let batch = try await FeedLoader.dramas(source: source, target: Self.targetCount, force: force)
+        if dramas.isEmpty {
+            let cached = await FeedLoader.cached(source: source)
             guard source == self.source else { return }
+            if !cached.isEmpty {
+                apply(cached)
+                freshTask?.cancel()
+                freshTask = Task { [weak self] in await self?.fetchFresh(force: force) }
+                return
+            }
+        }
+        await fetchFresh(force: force)
+    }
+
+    /// 新推荐接到剧单尾部（不影响正在播的）。只有当本地剧单为空时它才决定首屏。
+    private func fetchFresh(force: Bool) async {
+        do {
+            let batch = try await FeedLoader.dramas(source: source, target: 6, force: force)
+            guard !Task.isCancelled, source == self.source else { return }
             if dramas.isEmpty {
                 apply(batch.dramas)
             } else {
@@ -59,7 +73,7 @@ final class VerticalFeedModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            guard source == self.source else { return }
+            guard !Task.isCancelled, source == self.source else { return }
             if dramas.isEmpty { state = .failed(UserFacingError.message(for: error)) }
         }
     }
@@ -150,19 +164,43 @@ final class FeedPlaybackSlot: ObservableObject {
     private var loadError: String?
     private var subscriptions: Set<AnyCancellable> = []
 
+    // MARK: 下一部剧预热（详情 + 首个分集播放计划）
+    /// 提前把「下一部剧」的详情和首个分集的播放计划解析好，命中后换剧只剩 mpv 起播。
+    /// 最多缓存一部；未消费的计划由这里负责 release（核心的播放计划占一个会话）。
+    private var warmDramaID: String?
+    private var warmDetail: DramaDetail?
+    private var warmPlan: PlaybackPlan?
+    /// 预热计划对应的分集号（consume 时与请求的分集精确匹配）。
+    private var warmEpisodeNumber: Int?
+    private var warmTask: Task<Void, Never>?
+
+    init() {
+        // 把本槽挂到 PlaybackSession 的预热查询点：任何会话（含全屏播放页）以
+        // 同剧同集起播时，先吃掉这里预热好的计划（弱引用，槽释放后查询自然失效）。
+        PlaybackSession.warmupLookup = { [weak self] drama, episode in
+            self?.consumeWarm(drama: drama, episode: episode)
+        }
+    }
+
     var isPaused: Bool { wantsPaused || (session?.controller.isPaused ?? false) }
 
     func pause() { setPaused(true) }
     func resume() { setPaused(false) }
 
-    /// 播这部剧：停掉旧的，取详情、按观看记录定起点，新建会话起播。
+    /// 播这部剧：停掉旧的，取详情（预热过则秒回）、按观看记录定起点，新建会话起播。
+    /// 播放计划优先吃预热缓存（PlaybackSession.load 内部查 warmupLookup）。
     func play(_ drama: Drama, store: Store) async {
         stop()
         dramaID = drama.id
         wantsPaused = false
         refreshStatus()
         do {
-            let detail = try await CoreClient.shared.detail(drama: drama)
+            let detail: DramaDetail
+            if warmDramaID == drama.id, let warmed = warmDetail {
+                detail = warmed
+            } else {
+                detail = try await CoreClient.shared.detail(drama: drama)
+            }
             guard !Task.isCancelled, dramaID == drama.id else { return }
             let latest = store.latestProgress(for: drama.id)
             guard let target = ResumeTarget.playbackStart(
@@ -213,6 +251,75 @@ final class FeedPlaybackSlot: ObservableObject {
         wantsPaused = false
         loadError = nil
         refreshStatus()
+        discardWarm(release: true)
+    }
+
+    // MARK: 预热实现
+
+    /// 预热下一部剧：详情 + 起播分集的播放计划（起播分集按观看记录算，与正式播放同一规则）。
+    func warm(_ drama: Drama?, store: Store) {
+        warmTask?.cancel()
+        warmTask = nil
+        guard let drama, drama.id != dramaID, drama.id != warmDramaID else {
+            // 没有下一部 / 与当前播放相同 / 已在预热：保留现有预热内容。
+            return
+        }
+        // 换了新的预热目标：旧的未消费计划释放掉（占核心会话）。
+        discardWarm(release: true)
+        warmDramaID = drama.id
+        let target = drama
+        warmTask = Task { [weak self] in
+            do {
+                let detail = try await CoreClient.shared.detail(drama: target)
+                guard let self, !Task.isCancelled, self.warmDramaID == target.id else { return }
+                let latest = store.latestProgress(for: target.id)
+                let episodes = detail.episodes
+                let resume = ResumeTarget.playbackStart(
+                    episodeNumbers: episodes.map(\.number),
+                    latestEpisode: latest?.episode,
+                    position: latest?.position ?? 0,
+                    duration: latest?.duration ?? 0,
+                    releaseStatus: detail.drama.releaseStatus
+                )
+                guard let resume, episodes.indices.contains(resume.index) else { return }
+                let plan = try await CoreClient.shared.resolve(
+                    drama: target, episode: episodes[resume.index], quality: 0
+                )
+                guard !Task.isCancelled, self.warmDramaID == target.id else {
+                    // 预热目标已被换掉：把刚建好的会话释放，不留悬空会话。
+                    try? await CoreClient.shared.release(session: plan.session)
+                    return
+                }
+                self.warmDetail = detail
+                self.warmPlan = plan
+                self.warmEpisodeNumber = episodes[resume.index].number
+            } catch is CancellationError {
+            } catch {
+                // 预热失败静默：正式播放时会走正常路径并给出错误提示。
+            }
+        }
+    }
+
+    /// PlaybackSession.load 的查询点：命中即消费（移除），调用方接管计划。
+    private func consumeWarm(drama: Drama, episode: Episode) -> PlaybackPlan? {
+        guard warmDramaID == drama.id, let plan = warmPlan, warmEpisodeNumber == episode.number else { return nil }
+        warmPlan = nil
+        warmDetail = nil
+        warmDramaID = nil
+        warmEpisodeNumber = nil
+        return plan
+    }
+
+    private func discardWarm(release: Bool) {
+        warmTask?.cancel()
+        warmTask = nil
+        if release, let plan = warmPlan {
+            Task { try? await CoreClient.shared.release(session: plan.session) }
+        }
+        warmPlan = nil
+        warmDetail = nil
+        warmDramaID = nil
+        warmEpisodeNumber = nil
     }
 
     private func setPaused(_ paused: Bool) {
@@ -330,11 +437,13 @@ struct VerticalFeedView: View {
         .onAppear {
             isVisible = true
             slot.onReachedEnd = { model.move(1) }
+            syncFeedTabBar()
             playCurrentIfNeeded()
         }
         .onDisappear {
             isVisible = false
             userStarted = false
+            showFeedTabBar()
             stopPlayback()
         }
         .task(id: appState.selectedSource) {
@@ -342,7 +451,16 @@ struct VerticalFeedView: View {
         }
         .onChange(of: model.index) { _ in
             playCurrentIfNeeded()
+            warmNextDrama()
         }
+        .onChange(of: model.state) { _ in
+            // 缓存先上屏（state 变 loaded）即起播：不等新推荐的后台拉取。
+            playCurrentIfNeeded()
+            warmNextDrama()
+        }
+        .onChange(of: slot.status.showsVideo) { _ in syncFeedTabBar() }
+        .onChange(of: slot.status.paused) { _ in syncFeedTabBar() }
+        .onChange(of: slot.status.error) { _ in syncFeedTabBar() }
         // 换剧 / 换集：信息条重现 5 秒 → 淡出（task(id:) 自动重置计时）。
         .task(id: feedItemID) {
             infoVisible = true
@@ -359,11 +477,16 @@ struct VerticalFeedView: View {
                 scale: displayScale
             )
         }
+        .onChange(of: path.count) { _ in
+            // 进详情时恢复标签栏；返回推荐页后按播放状态重新决定是否隐藏。
+            showFeedTabBar()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .tabSelectionChanged)) { note in
             guard let tabIndex = note.object as? Int else { return }
             if tabIndex == KeepAliveTabBarController.feedTabIndex {
                 playCurrentIfNeeded()
             } else {
+                showFeedTabBar()
                 stopPlayback()
             }
         }
@@ -485,9 +608,10 @@ struct VerticalFeedView: View {
             lastDirectionDown = true
             model.move(1)
         case .up:
+            // 在第一部再按 ↑：唤出顶部标签栏（播放中它被隐藏了）。
+            if model.index == 0 { showFeedTabBar(); return }
             lastDirectionDown = false
-            // 在第一部再按 ↑：不消费，让焦点回到标签栏。
-            if model.index > 0 { model.move(-1) }
+            model.move(-1)
         default:
             break
         }
@@ -619,6 +743,27 @@ struct VerticalFeedView: View {
         await model.load(source: source, force: force || loadedSource != source)
         loadedSource = source
         playCurrentIfNeeded()
+    }
+
+    /// 预热下一部剧的详情与播放计划（正在播放时后台进行，切换即播）。
+    private func warmNextDrama() {
+        guard slot.session != nil else { return }
+        let next = model.dramas.indices.contains(model.index + 1) ? model.dramas[model.index + 1] : nil
+        slot.warm(next, store: store)
+    }
+
+    /// 播放中隐藏顶部标签栏（HGTV 同款）；暂停 / 出错 / 离开页面时恢复。
+    private func syncFeedTabBar() {
+        let hide = isVisible
+            && slot.session != nil
+            && slot.status.error == nil
+            && slot.status.showsVideo
+            && !slot.status.paused
+        NotificationCenter.default.post(name: .feedTabBarVisibility, object: hide)
+    }
+
+    private func showFeedTabBar() {
+        NotificationCenter.default.post(name: .feedTabBarVisibility, object: false)
     }
 
     /// 应该在播：页面可见 + 自动播放开着（或用户已按过播放）+ 有剧可播。

@@ -125,6 +125,12 @@ final class PlaybackSession: ObservableObject {
         loadTask = Task { await load() }
     }
 
+    /// 竖切推荐流的预热挂点：feature 层提前解析好「某剧某集」的播放计划放进缓存，
+    /// load() 在发起解析前查一次，命中即用（查到即视为消费）。未消费的条目由放置方负责 release。
+    /// 全屏播放页若有同剧同集起播也会命中——计划本就是同一部剧的，直接复用是收益。
+    @MainActor
+    static var warmupLookup: ((Drama, Episode) -> PlaybackPlan?)? = { _, _ in nil }
+
     private func load() async {
         guard currentIndex < episodes.count else {
             onReachedEnd?()
@@ -132,6 +138,15 @@ final class PlaybackSession: ObservableObject {
         }
         error = nil
         let episode = episodes[currentIndex]
+        // 预热命中：免去一次「解析播放地址」的网络等待（换剧时的主要停顿）。
+        if let warmed = Self.warmupLookup?(drama, episode) {
+            plan = warmed
+            let generation = await CoreClient.shared.gatewayGeneration
+            guard !Task.isCancelled else { return }
+            planGeneration = generation
+            controller.play(plan: warmed, start: startPosition, danmakuEnabled: danmakuEnabled, speed: playbackSpeed, enhancement: videoEnhancement)
+            return
+        }
         // 优先用预取好的计划（上一集还剩 60 秒时已后台解析好），
         // 切集时免去再等解析地址，是衔接卡顿的主因之一。
         if prefetchedIndex == currentIndex {

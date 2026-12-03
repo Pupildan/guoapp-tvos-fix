@@ -17,7 +17,7 @@ enum FeedLoader {
 
     /// 第一批。force：让核心丢掉上次存下的推荐、从头取一份新的（每次启动 App 时用）；
     /// 刷新失败（如离线）时退回核心存着的那份。
-    static func dramas(source: String, target: Int, force: Bool = false) async throws -> FeedBatch {
+    static func dramas(source: String, target: Int = 11, force: Bool = false) async throws -> FeedBatch {
         guard source == hongguoSource else {
             let page = try await CoreClient.shared.catalog(source: source)
             return FeedBatch(dramas: unique(page.items), hasMore: page.hasMore)
