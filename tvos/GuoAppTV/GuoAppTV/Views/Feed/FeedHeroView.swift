@@ -310,8 +310,6 @@ struct FeedHeroView: View {
 }
 
 extension Notification.Name {
-    /// 推荐页（竖切流）请求显示 / 隐藏顶部标签栏；object 为 Bool（true = 隐藏）。
-    static let feedTabBarVisibility = Notification.Name("guoapp.feedTabBarVisibility")
     /// 焦点在标签栏、选中推荐页时按了播放/暂停键。
     static let feedHeroTogglePlayback = Notification.Name("guoapp.feedHeroTogglePlayback")
     /// 标签切换了（object 为新选中的下标，见 KeepAliveTabBarController）。

@@ -196,8 +196,20 @@ final class FeedPlaybackSlot: ObservableObject {
         refreshStatus()
         do {
             let detail: DramaDetail
-            if warmDramaID == drama.id, let warmed = warmDetail {
-                detail = warmed
+            if warmDramaID == drama.id {
+                // 预热命中路径：详情已在手；若计划仍在解析中，等预热任务完成再进
+                // （PlaybackSession.load 会再查一次 warmupLookup，拿到计划）。
+                if let warmed = warmDetail {
+                    detail = warmed
+                } else {
+                    await warmTask?.value
+                    guard !Task.isCancelled, dramaID == drama.id else { return }
+                    if let warmed = warmDetail {
+                        detail = warmed
+                    } else {
+                        detail = try await CoreClient.shared.detail(drama: drama)
+                    }
+                }
             } else {
                 detail = try await CoreClient.shared.detail(drama: drama)
             }
@@ -242,6 +254,8 @@ final class FeedPlaybackSlot: ObservableObject {
     }
 
     /// 停掉：先暂停再销毁（避免 Apple TV 上 mpv 的音频缓冲把声音多放两秒）。
+    /// 注意：不清理预热内容——预热对象是"下一部"，正在播的这部剧 stop 后
+    /// 下一次 play(drama) 若正中预热目标可直接命中；进详情/切标签等场景同理。
     func stop() {
         subscriptions.removeAll()
         session?.controller.pause()
@@ -251,7 +265,6 @@ final class FeedPlaybackSlot: ObservableObject {
         wantsPaused = false
         loadError = nil
         refreshStatus()
-        discardWarm(release: true)
     }
 
     // MARK: 预热实现
@@ -421,8 +434,13 @@ struct VerticalFeedView: View {
     @State private var playTask: Task<Void, Never>?
     /// 底部信息条是否可见（换剧重置，5 秒后淡出，不遮画面）。
     @State private var infoVisible = true
-    /// 上一次切换的方向（封面转场动画用）。
+    /// 上一次切换的方向（滑动转场动画用）。
     @State private var lastDirectionDown = true
+    /// 竖滑切换的动画状态：down/up 触发一次「旧页滑出 + 新页滑入」，与 HGTV 分页手感一致。
+    @State private var slideOffset: CGFloat = 0
+    @State private var sliding = false
+    /// 当前剧的封面快照过渡（视频未就绪时显示）。
+    @State private var coverSwapID = 0
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -437,13 +455,11 @@ struct VerticalFeedView: View {
         .onAppear {
             isVisible = true
             slot.onReachedEnd = { model.move(1) }
-            syncFeedTabBar()
             playCurrentIfNeeded()
         }
         .onDisappear {
             isVisible = false
             userStarted = false
-            showFeedTabBar()
             stopPlayback()
         }
         .task(id: appState.selectedSource) {
@@ -451,16 +467,16 @@ struct VerticalFeedView: View {
         }
         .onChange(of: model.index) { _ in
             playCurrentIfNeeded()
-            warmNextDrama()
         }
         .onChange(of: model.state) { _ in
             // 缓存先上屏（state 变 loaded）即起播：不等新推荐的后台拉取。
             playCurrentIfNeeded()
-            warmNextDrama()
         }
-        .onChange(of: slot.status.showsVideo) { _ in syncFeedTabBar() }
-        .onChange(of: slot.status.paused) { _ in syncFeedTabBar() }
-        .onChange(of: slot.status.error) { _ in syncFeedTabBar() }
+        // 预热时机：当前剧出画面（第一帧渲染完）后才开始预热下一部，
+        // 避免与当前剧的取流抢带宽；关掉自动连播时不预热（不会自动切剧）。
+        .onChange(of: slot.status.showsVideo) { showsVideo in
+            if showsVideo && autoAdvance { warmNextDrama() }
+        }
         // 换剧 / 换集：信息条重现 5 秒 → 淡出（task(id:) 自动重置计时）。
         .task(id: feedItemID) {
             infoVisible = true
@@ -477,16 +493,11 @@ struct VerticalFeedView: View {
                 scale: displayScale
             )
         }
-        .onChange(of: path.count) { _ in
-            // 进详情时恢复标签栏；返回推荐页后按播放状态重新决定是否隐藏。
-            showFeedTabBar()
-        }
         .onReceive(NotificationCenter.default.publisher(for: .tabSelectionChanged)) { note in
             guard let tabIndex = note.object as? Int else { return }
             if tabIndex == KeepAliveTabBarController.feedTabIndex {
                 playCurrentIfNeeded()
             } else {
-                showFeedTabBar()
                 stopPlayback()
             }
         }
@@ -580,7 +591,10 @@ struct VerticalFeedView: View {
                 anchor
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: model.index)
+        // 竖滑切换动画：整页沿切换方向轻微位移 + 淡入（比整页大位移更符合 tvOS 观感）。
+        .offset(y: slideOffset)
+        .opacity(sliding ? 0.35 : 1)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: model.index)
     }
 
     /// OK 看详情、↑↓ 切剧、播放键暂停 / 继续。
@@ -605,15 +619,37 @@ struct VerticalFeedView: View {
     private func handleMove(_ direction: MoveCommandDirection) {
         switch direction {
         case .down:
-            lastDirectionDown = true
-            model.move(1)
+            // 到底且有更多时 move(1) 返回 false（先去取下一批）——此时不做滑动动画。
+            if model.move(1) {
+                performSlide(down: true)
+            } else {
+                lastDirectionDown = true
+            }
         case .up:
-            // 在第一部再按 ↑：唤出顶部标签栏（播放中它被隐藏了）。
-            if model.index == 0 { showFeedTabBar(); return }
+            // 在第一部再按 ↑：不消费，让焦点回到标签栏。
+            guard model.index > 0 else { return }
             lastDirectionDown = false
             model.move(-1)
+            performSlide(down: false)
         default:
             break
+        }
+    }
+
+    /// 抖音/HGTV 式竖滑切换：页面整体从下方（↓）或上方（↑）滑入，
+    /// 时长 0.32s 的 spring（带轻微回弹），与系统分页手感一致。
+    private func performSlide(down: Bool) {
+        guard !sliding else { return }
+        sliding = true
+        let entrance: CGFloat = down ? 1 : -1
+        slideOffset = entrance * 64
+        coverSwapID += 1
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            slideOffset = 0
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(380))
+            sliding = false
         }
     }
 
@@ -745,26 +781,12 @@ struct VerticalFeedView: View {
         playCurrentIfNeeded()
     }
 
-    /// 预热下一部剧的详情与播放计划（正在播放时后台进行，切换即播）。
+    /// 预热下一部剧的详情与播放计划（当前剧第一帧出来后开始，切换即播）。
     private func warmNextDrama() {
-        guard slot.session != nil else { return }
-        let next = model.dramas.indices.contains(model.index + 1) ? model.dramas[model.index + 1] : nil
-        slot.warm(next, store: store)
+        guard model.dramas.indices.contains(model.index + 1) else { return }
+        slot.warm(model.dramas[model.index + 1], store: store)
     }
 
-    /// 播放中隐藏顶部标签栏（HGTV 同款）；暂停 / 出错 / 离开页面时恢复。
-    private func syncFeedTabBar() {
-        let hide = isVisible
-            && slot.session != nil
-            && slot.status.error == nil
-            && slot.status.showsVideo
-            && !slot.status.paused
-        NotificationCenter.default.post(name: .feedTabBarVisibility, object: hide)
-    }
-
-    private func showFeedTabBar() {
-        NotificationCenter.default.post(name: .feedTabBarVisibility, object: false)
-    }
 
     /// 应该在播：页面可见 + 自动播放开着（或用户已按过播放）+ 有剧可播。
     private func playCurrentIfNeeded() {

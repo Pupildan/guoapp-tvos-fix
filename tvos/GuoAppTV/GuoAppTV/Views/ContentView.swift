@@ -142,13 +142,6 @@ final class KeepAliveTabBarController: UITabBarController, UITabBarControllerDel
     override func viewDidLoad() {
         super.viewDidLoad()
         delegate = self
-        // 推荐页（竖切流）播放时隐藏 / 暂停时恢复顶部标签栏。
-        NotificationCenter.default.addObserver(forName: .feedTabBarVisibility, object: nil, queue: .main) { [weak self] note in
-            guard let hide = note.object as? Bool else { return }
-            MainActor.assumeIsolated {
-                self?.setFeedTabBarHidden(hide, animated: true)
-            }
-        }
         // 页面里要求切到某个标签（如「我的」→ 在追 → 追剧页）：代码切换不走 didSelect，这里照样发切换通知。
         NotificationCenter.default.addObserver(forName: .selectTab, object: nil, queue: .main) { [weak self] note in
             guard let index = note.object as? Int else { return }
@@ -162,31 +155,7 @@ final class KeepAliveTabBarController: UITabBarController, UITabBarControllerDel
 
     /// 标签一切换就通知（推荐页据此立刻停掉 hero，不等页面消失的回调）。
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
-        // 兜底：只要不是推荐页在播，标签栏一律可见。
-        if selectedIndex != Self.feedTabIndex { setFeedTabBarHidden(false, animated: true) }
         NotificationCenter.default.post(name: .tabSelectionChanged, object: selectedIndex)
-    }
-
-    // MARK: - 播放时隐藏标签栏
-
-    /// 标签栏未隐藏时的静止 frame（隐藏/恢复动画的基准）。
-    private var tabBarBaseFrame: CGRect?
-    private var isFeedTabBarHidden = false
-
-    /// 上移 / 恢复标签栏。用 frame 平移动画（不置 isHidden，保持焦点引擎与布局稳定）。
-    /// 隐藏期间标签不可聚焦，画面全高铺满。
-    func setFeedTabBarHidden(_ hidden: Bool, animated: Bool) {
-        if hidden == isFeedTabBarHidden { return }
-        isFeedTabBarHidden = hidden
-        if hidden, tabBarBaseFrame == nil { tabBarBaseFrame = tabBar.frame }
-        if !hidden, tabBarBaseFrame == nil { return }
-        let target = hidden ? view.bounds.height + 4 : (tabBarBaseFrame?.minY ?? tabBar.frame.minY)
-        let move = { self.tabBar.frame.origin.y = target }
-        if animated {
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState]) { move() }
-        } else {
-            move()
-        }
     }
 
     /// 已转发、不再交给系统的按键（began / ended 成对处理）。
