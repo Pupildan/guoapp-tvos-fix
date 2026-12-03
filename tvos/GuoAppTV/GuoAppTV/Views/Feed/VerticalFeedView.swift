@@ -207,11 +207,13 @@ final class FeedPlaybackSlot: ObservableObject {
                     if let warmed = warmDetail {
                         detail = warmed
                     } else {
-                        detail = try await CoreClient.shared.detail(drama: drama)
+                        detail = try await DetailPrefetch.shared.detail(for: drama)
                     }
                 }
             } else {
-                detail = try await CoreClient.shared.detail(drama: drama)
+                // 走 DetailPrefetch 的缓存通道：同剧 3 分钟内取过（封面预取 / 详情页 /
+                // 上次预热）直接复用，不重复发详情请求。
+                detail = try await DetailPrefetch.shared.detail(for: drama)
             }
             guard !Task.isCancelled, dramaID == drama.id else { return }
             let latest = store.latestProgress(for: drama.id)
@@ -283,7 +285,8 @@ final class FeedPlaybackSlot: ObservableObject {
         let target = drama
         warmTask = Task { [weak self] in
             do {
-                let detail = try await CoreClient.shared.detail(drama: target)
+                // 与正式播放同一缓存通道：预热取过的详情，正式播放直接命中。
+                let detail = try await DetailPrefetch.shared.detail(for: target)
                 guard let self, !Task.isCancelled, self.warmDramaID == target.id else { return }
                 let latest = store.latestProgress(for: target.id)
                 let episodes = detail.episodes
@@ -306,6 +309,14 @@ final class FeedPlaybackSlot: ObservableObject {
                 self.warmDetail = detail
                 self.warmPlan = plan
                 self.warmEpisodeNumber = episodes[resume.index].number
+                // 跨剧媒体预热：换剧时 mpv 打开的是这个地址，先把 DNS / CDN 边缘 /
+                // 本地代理的上游连接热起来（与同剧下一集的 warmUpNextMedia 同一逻辑），
+                // mpv loadfile 后不再等首分片回源。
+                let urlString = plan.url
+                let headers = plan.local ? [:] : plan.headers
+                Task.detached(priority: .utility) {
+                    await PlaybackSession.warmMedia(urlString: urlString, headers: headers)
+                }
             } catch is CancellationError {
             } catch {
                 // 预热失败静默：正式播放时会走正常路径并给出错误提示。
@@ -434,13 +445,8 @@ struct VerticalFeedView: View {
     @State private var playTask: Task<Void, Never>?
     /// 底部信息条是否可见（换剧重置，5 秒后淡出，不遮画面）。
     @State private var infoVisible = true
-    /// 上一次切换的方向（滑动转场动画用）。
+    /// 上一次切换的方向（翻页转场动画用）。
     @State private var lastDirectionDown = true
-    /// 竖滑切换的动画状态：down/up 触发一次「旧页滑出 + 新页滑入」，与 HGTV 分页手感一致。
-    @State private var slideOffset: CGFloat = 0
-    @State private var sliding = false
-    /// 当前剧的封面快照过渡（视频未就绪时显示）。
-    @State private var coverSwapID = 0
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -454,7 +460,10 @@ struct VerticalFeedView: View {
         }
         .onAppear {
             isVisible = true
-            slot.onReachedEnd = { model.move(1) }
+            slot.onReachedEnd = {
+                lastDirectionDown = true
+                model.move(1)
+            }
             playCurrentIfNeeded()
         }
         .onDisappear {
@@ -541,14 +550,14 @@ struct VerticalFeedView: View {
     @ViewBuilder
     private func feedPage(_ drama: Drama) -> some View {
         ZStack {
-            // 氛围底：当前剧封面放大模糊压暗（视频黑边区域的底）。
-            HeroCoverImage(drama: drama, maxPointSize: 540)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .blur(radius: 60)
-                .overlay(Color.black.opacity(0.45))
-                .clipped()
+            // 翻页内容层：氛围底 + 封面兜底 + 信息条。以 model.index 为身份，
+            // 切换时旧页向反方向整页滑出、新页从切换方向整页滑入（HGTV 分页观感）。
+            pageContent(drama)
+                .id(model.index)
+                .transition(pageSlideTransition)
 
-            // 视频层：铺满整屏；出画面后才显示。
+            // 视频层：身份稳定不参与转场（不重建 metal 图层）；出画面后淡入。
+            // 转场期间新 session 还没起播，视频隐藏，露出滑动中的两页封面兜底。
             if let controller = slot.session?.controller {
                 PlayerHostView(controller: controller)
                     .id(ObjectIdentifier(controller))
@@ -556,14 +565,6 @@ struct VerticalFeedView: View {
                     .opacity(slot.status.showsVideo ? 1 : 0)
                     .animation(.easeOut(duration: 0.35), value: slot.status.showsVideo)
             }
-
-            // 换剧瞬间：先给封面（等取详情 / 起播），到点淡出。
-            if !slot.status.showsVideo, slot.status.error == nil {
-                coverPlaceholder(drama)
-                    .transition(coverTransition)
-            }
-
-            infoOverlay(drama)
 
             if slot.status.paused, slot.status.showsVideo {
                 pausedChip
@@ -591,10 +592,28 @@ struct VerticalFeedView: View {
                 anchor
             }
         }
-        // 竖滑切换动画：整页沿切换方向轻微位移 + 淡入（比整页大位移更符合 tvOS 观感）。
-        .offset(y: slideOffset)
-        .opacity(sliding ? 0.35 : 1)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: model.index)
+        // 翻页转场动画：HGTV 式整页 spring 滑动，↓ 新页从下滑入旧页向上滑出。
+        .animation(.spring(response: 0.35, dampingFraction: 0.9), value: model.index)
+    }
+
+    /// 单页内容（随翻页滑动）：氛围底 + 封面兜底 + 信息条。
+    @ViewBuilder
+    private func pageContent(_ drama: Drama) -> some View {
+        ZStack {
+            // 氛围底：当前剧封面放大模糊压暗（视频黑边区域的底）。
+            HeroCoverImage(drama: drama, maxPointSize: 540)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .blur(radius: 60)
+                .overlay(Color.black.opacity(0.45))
+                .clipped()
+
+            // 换剧瞬间：先给封面（等取详情 / 起播），到点淡出。
+            if !slot.status.showsVideo, slot.status.error == nil {
+                coverPlaceholder(drama)
+            }
+
+            infoOverlay(drama)
+        }
     }
 
     /// OK 看详情、↑↓ 切剧、播放键暂停 / 继续。
@@ -619,38 +638,26 @@ struct VerticalFeedView: View {
     private func handleMove(_ direction: MoveCommandDirection) {
         switch direction {
         case .down:
-            // 到底且有更多时 move(1) 返回 false（先去取下一批）——此时不做滑动动画。
-            if model.move(1) {
-                performSlide(down: true)
-            } else {
-                lastDirectionDown = true
-            }
+            // 到底且有更多时 move(1) 返回 false（先去取下一批）——此时不做翻页动画。
+            lastDirectionDown = true
+            _ = model.move(1)
         case .up:
             // 在第一部再按 ↑：不消费，让焦点回到标签栏。
             guard model.index > 0 else { return }
             lastDirectionDown = false
             model.move(-1)
-            performSlide(down: false)
         default:
             break
         }
     }
 
-    /// 抖音/HGTV 式竖滑切换：页面整体从下方（↓）或上方（↑）滑入，
-    /// 时长 0.32s 的 spring（带轻微回弹），与系统分页手感一致。
-    private func performSlide(down: Bool) {
-        guard !sliding else { return }
-        sliding = true
-        let entrance: CGFloat = down ? 1 : -1
-        slideOffset = entrance * 64
-        coverSwapID += 1
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            slideOffset = 0
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(380))
-            sliding = false
-        }
+    /// HGTV 式翻页转场：↓ 时新页从底部滑入、旧页向顶部滑出；↑ 反向。
+    /// 旧页与新页都以 model.index 为身份，由 SwiftUI 的插入/移除转场同时播放。
+    private var pageSlideTransition: AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: lastDirectionDown ? .bottom : .top),
+            removal: .move(edge: lastDirectionDown ? .top : .bottom)
+        )
     }
 
     /// 封面兜底：竖屏海报居中 + 轻微阴影（等比缩放，不铺满，与视频出现后的构图呼应）。
@@ -754,6 +761,7 @@ struct VerticalFeedView: View {
                     }
                 }
                 TVSecondaryButton(title: "切换下一部", icon: "arrow.down") {
+                    lastDirectionDown = true
                     model.move(1)
                 }
             }
@@ -761,12 +769,6 @@ struct VerticalFeedView: View {
         .padding(48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.opacity(0.55).ignoresSafeArea())
-    }
-
-    /// 封面转场：顺着切换方向轻移 + 淡入。
-    private var coverTransition: AnyTransition {
-        let edge: Edge = lastDirectionDown ? .bottom : .top
-        return .move(edge: edge).combined(with: .opacity)
     }
 
     // MARK: - 状态

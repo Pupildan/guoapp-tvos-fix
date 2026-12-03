@@ -315,7 +315,9 @@ final class PlaybackSession: ObservableObject {
         }
     }
 
-    nonisolated private static func warmMedia(urlString: String, headers: [String: String]) async {
+    /// 拉一遍 HLS 播放列表并取首个分片的前 128KB，直链文件取最前面 2 字节。
+    /// 供本会话的下一集预取与推荐流的跨剧预热共用（见 FeedPlaybackSlot.warm）。
+    nonisolated static func warmMedia(urlString: String, headers: [String: String]) async {
         guard let url = URL(string: urlString) else { return }
         func request(_ target: URL, range: String?) -> URLRequest {
             var req = URLRequest(url: target, timeoutInterval: 15)

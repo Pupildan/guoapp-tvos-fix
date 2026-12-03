@@ -43,6 +43,31 @@ var hgGDState struct {
 	lastErr   error
 }
 
+// GD 车道身份落盘：冷启动直接复用上次注册的身份，省一次设备注册往返，
+// 也避免「全新身份更容易被风控空包拒绝 → 触发整条轮换链」的首播慢问题。
+// 被强制轮换（该身份被拒）时清掉，下次冷启动不再捞回坏身份。
+
+func (downloader *Downloader) hongguoGDPersisted() *hongguoGDIdentity {
+	client := downloader.hongguoClient()
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if !hongguoNumericID.MatchString(client.state.GDDeviceID) || !hongguoNumericID.MatchString(client.state.GDInstallID) || client.state.GDCDID == "" {
+		return nil
+	}
+	return &hongguoGDIdentity{DeviceID: client.state.GDDeviceID, IID: client.state.GDInstallID, CDID: client.state.GDCDID}
+}
+
+func (downloader *Downloader) storeHongguoGDIdentity(identity *hongguoGDIdentity) {
+	client := downloader.hongguoClient()
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if identity == nil {
+		client.state.GDDeviceID, client.state.GDInstallID, client.state.GDCDID = "", "", ""
+		return
+	}
+	client.state.GDDeviceID, client.state.GDInstallID, client.state.GDCDID = identity.DeviceID, identity.IID, identity.CDID
+}
+
 func hongguoGDGzip(data []byte) ([]byte, error) {
 	var buffer bytes.Buffer
 	writer, err := gzip.NewWriterLevel(&buffer, gzip.DefaultCompression)
@@ -208,6 +233,14 @@ func (downloader *Downloader) hongguoGDIdentity(ctx context.Context, force bool)
 		hgGDState.Unlock()
 		return identity, nil
 	}
+	// 内存里没有：先试上次落盘的身份（冷启动路径），有效就热身内存与磁盘一致。
+	if !force {
+		if restored := downloader.hongguoGDPersisted(); restored != nil {
+			hgGDState.identity = restored
+			hgGDState.Unlock()
+			return restored, nil
+		}
+	}
 	if time.Now().Before(hgGDState.failUntil) && hgGDState.lastErr != nil {
 		err := hgGDState.lastErr
 		hgGDState.Unlock()
@@ -225,6 +258,8 @@ func (downloader *Downloader) hongguoGDIdentity(ctx context.Context, force bool)
 	hgGDState.identity = identity
 	hgGDState.lastErr = nil
 	hgGDState.failUntil = time.Time{}
+	// 注册成功落盘（只锁 client.mu，与 hgGDState 无嵌套）。
+	downloader.storeHongguoGDIdentity(identity)
 	return identity, nil
 }
 
@@ -417,6 +452,8 @@ func (downloader *Downloader) resolveHongguoPlaybackGD(ctx context.Context, vide
 			return media, nil
 		}
 		lastErr = err
+		// 这套身份被空包拒绝：从磁盘与内存里一并清掉，强制轮换取新身份。
+		downloader.storeHongguoGDIdentity(nil)
 	}
 	return providerMedia{}, lastErr
 }
