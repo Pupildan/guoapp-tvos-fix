@@ -105,7 +105,7 @@ struct KeepAliveTabView: UIViewControllerRepresentable {
         let tabBarController = KeepAliveTabBarController()
         tabBarController.viewControllers = [
             // redfruit 标签结构：推荐（整屏 hero，默认页）· 剧场 · 追剧 · 搜索 · 我的。
-            hosting(FeedHeroView(), title: "推荐", image: "sparkles", tag: KeepAliveTabBarController.feedTabIndex),
+            hosting(VerticalFeedView(), title: "推荐", image: "sparkles", tag: KeepAliveTabBarController.feedTabIndex),
             hosting(HomeView(), title: "剧场", image: "film.stack", tag: 1),
             hosting(MyListView(), title: "追剧", image: "heart", tag: 2),
             hosting(SearchView(), title: "搜索", image: "magnifyingglass", tag: 3),
