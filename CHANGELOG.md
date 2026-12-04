@@ -2,6 +2,10 @@
 
 每个版本一节，标题为 `VERSION` 中的完整版本号。发布工作流会把对应一节写入 GitHub Release 说明。
 
+## 2.80
+
+- 同步上游核心到 Xanerix/guoapp `d5bc4b4`（feat(release): 新增 AltStore / SideStore 更新源（#317））。本次仅更新 Go 核心（submodule 指针），tvOS 应用代码无改动。
+
 ## 2.65
 
 - 修复搜索页两处问题：搜索框文字与背景颜色太接近看不清（搜索栏改用应用统一的暖近黑底 + 暖白文字，
